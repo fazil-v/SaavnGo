@@ -373,7 +373,7 @@ func GetPlaylistFromTokenHandler(c *gin.Context) {
 		return
 	}
 
- 	var raw map[string]interface{}
+	var raw map[string]interface{}
 	if err := json.Unmarshal(bodyBytes, &raw); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -395,7 +395,7 @@ func GetPlaylistFromTokenHandler(c *gin.Context) {
 			if contents, ok := moreInfo["contents"]; ok {
 				// FormatPlaylistFromContents returns []Song with just IDs
 				minimalSongs := utils.FormatPlaylistFromContents(contents)
-				
+
 				// Convert to []map[string]string for consistency
 				songs := make([]map[string]string, len(minimalSongs))
 				for i, song := range minimalSongs {
@@ -433,6 +433,7 @@ func GetPlaylistFromTokenHandler(c *gin.Context) {
 		"data":    result,
 	})
 }
+
 // GetArtistHandler retrieves detailed information about an artist
 // @Summary      Get artist details
 // @Description  Returns detailed information about an artist including bio, top songs, and albums
@@ -474,6 +475,49 @@ func getArtist(c *gin.Context, id string) {
 	if raw != nil {
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": utils.FormatArtistDetails(raw)})
 	}
+}
+
+// GetArtistCatalogHandler returns one page from the artist's songs or albums.
+func GetArtistCatalogHandler(c *gin.Context) {
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Use page >= 1"})
+		return
+	}
+
+	var call, section string
+	switch c.Param("category") {
+	case "songs":
+		call, section = "artist.getArtistMoreSong", "topSongs"
+	case "albums":
+		call, section = "artist.getArtistMoreAlbum", "topAlbums"
+	default:
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Unknown artist catalog category"})
+		return
+	}
+
+	raw := fetchArtistPage(c, url.Values{
+		"__call": {call}, "artistId": {c.Param("id")}, "page": {strconv.Itoa(page - 1)},
+		"sort_order": {"desc"}, "category": {"popularity"},
+		"api_version": {"4"}, "ctx": {"web6dot0"},
+	})
+	if raw == nil {
+		return
+	}
+	catalog, ok := raw[section].(map[string]interface{})
+	if !ok {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "error": "Invalid artist catalog response"})
+		return
+	}
+
+	total := utils.GetInt(catalog, "total")
+	rows, _ := catalog[c.Param("category")].([]interface{})
+	results := utils.FormatArtistDetails(raw)[section]
+	// JioSaavn's artist catalog uses ten results per upstream page.
+	more := len(rows) > 0 && page <= (total-1)/10 && total > 0
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
+		"results": results, "total": total, "more": more,
+	}})
 }
 
 func fetchArtistPage(c *gin.Context, params url.Values) map[string]interface{} {
@@ -717,7 +761,7 @@ func formatLightweightSong(data map[string]interface{}) map[string]interface{} {
 }
 
 // GetFullSearchResults uses search.getResults for paginated, comprehensive search
-func GetFullSearchResults(query string, searchType string) (map[string]interface{}, error) {
+func GetFullSearchResults(query string, searchType string, page, limit int) (map[string]interface{}, error) {
 	if query == "" {
 		return nil, errors.New("missing query parameter")
 	}
@@ -737,14 +781,18 @@ func GetFullSearchResults(query string, searchType string) (map[string]interface
 		callType = "search.getResults" // Default to songs
 	}
 
-	apiURL := fmt.Sprintf("%s?p=1&q=%s&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=20&__call=%s",
-		cfg.JioSaavnBaseURL, utils.EscapeString(query), callType)
+	apiURL := fmt.Sprintf("%s?p=%d&q=%s&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=%d&__call=%s",
+		cfg.JioSaavnBaseURL, page, url.QueryEscape(query), limit, callType)
 
 	resp, err := http.Get(apiURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch search results: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("search upstream returned HTTP %d", resp.StatusCode)
+	}
 
 	var raw map[string]interface{}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
@@ -769,7 +817,7 @@ func GetFullSearchResults(query string, searchType string) (map[string]interface
 // @Param        q      query     string  true   "Search query"
 // @Param        type   query     string  false  "Search type: song, album, artist, playlist" default(song)
 // @Param        page   query     int     false  "Page number" default(1)
-// @Param        limit  query     int     false  "Results per page (max 50)" default(20)
+// @Param        limit  query     int     false  "Results per page (effective max 40)" default(20)
 // @Success      200    {object}  map[string]interface{}
 // @Failure      400    {object}  map[string]interface{}
 // @Failure      500    {object}  map[string]interface{}
@@ -786,8 +834,16 @@ func FullSearchHandler(c *gin.Context) {
 
 	searchType := c.DefaultQuery("type", "song")
 
-	// Get raw results from API
-	results, err := GetFullSearchResults(query, searchType)
+	page, pageErr := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, limitErr := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	if pageErr != nil || page < 1 || limitErr != nil || limit < 1 || limit > 50 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Use page >= 1 and limit between 1 and 50"})
+		return
+	}
+	// At sizes above 40 JioSaavn truncates items but still advances by the requested size.
+	limit = min(limit, 40)
+
+	results, err := GetFullSearchResults(query, searchType, page, limit)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -809,5 +865,9 @@ func FullSearchHandler(c *gin.Context) {
 		formatted = utils.FormatSongSearch(results)
 	}
 
+	if data, ok := formatted["data"].(map[string]interface{}); ok {
+		data["page"] = page
+		data["limit"] = limit
+	}
 	c.JSON(http.StatusOK, formatted)
 }

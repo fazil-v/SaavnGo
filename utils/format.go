@@ -466,7 +466,11 @@ func FormatArtistDetails(data map[string]interface{}) map[string]interface{} {
 	topSongs := []map[string]interface{}{}
 	for _, song := range artistItems(data["topSongs"], "songs") {
 		if songMap, ok := song.(map[string]interface{}); ok {
-			topSongs = append(topSongs, FormatSongDetailed(songMap))
+			if _, ok := songMap["more_info"].(map[string]interface{}); ok {
+				topSongs = append(topSongs, FormatSongFromToken(songMap))
+			} else {
+				topSongs = append(topSongs, FormatSongDetailed(songMap))
+			}
 		}
 	}
 
