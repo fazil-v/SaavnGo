@@ -26,6 +26,7 @@ func RegisterRoutes(r *gin.Engine) {
 	// Artist routes
 	r.GET("/artist/:id", services.GetArtistHandler)
 	r.GET("/artist/:id/", services.GetArtistHandler)
+	r.GET("/artist/:id/:category", services.GetArtistCatalogHandler)
 	r.GET("/artists/:token", services.GetArtistFromTokenHandler)
 	r.GET("/artists/:token/", services.GetArtistFromTokenHandler)
 
