@@ -463,29 +463,23 @@ func FormatArtistDetails(data map[string]interface{}) map[string]interface{} {
 
 	followerCount := GetInt(data, "follower_count")
 
-	// Extract top songs if available
 	topSongs := []map[string]interface{}{}
-	if songs, ok := data["topSongs"].([]interface{}); ok {
-		for _, song := range songs {
-			if songMap, ok := song.(map[string]interface{}); ok {
-				topSongs = append(topSongs, FormatSongDetailed(songMap))
-			}
+	for _, song := range artistItems(data["topSongs"], "songs") {
+		if songMap, ok := song.(map[string]interface{}); ok {
+			topSongs = append(topSongs, FormatSongDetailed(songMap))
 		}
 	}
 
-	// Extract top albums if available
 	topAlbums := []map[string]interface{}{}
-	if albums, ok := data["topAlbums"].([]interface{}); ok {
-		for _, album := range albums {
-			if albumMap, ok := album.(map[string]interface{}); ok {
-				topAlbums = append(topAlbums, map[string]interface{}{
-					"id":    GetString(albumMap, "albumid"),
-					"name":  GetString(albumMap, "title"),
-					"image": BuildImageArray(GetString(albumMap, "image")),
-					"url":   GetString(albumMap, "perma_url"),
-					"year":  GetString(albumMap, "year"),
-				})
-			}
+	for _, album := range artistItems(data["topAlbums"], "albums") {
+		if albumMap, ok := album.(map[string]interface{}); ok {
+			topAlbums = append(topAlbums, map[string]interface{}{
+				"id":    firstString(albumMap, "albumid", "id"),
+				"name":  firstString(albumMap, "album", "title", "name"),
+				"image": BuildImageArray(firstString(albumMap, "imageUrl", "image")),
+				"url":   firstString(albumMap, "url", "perma_url"),
+				"year":  GetString(albumMap, "year"),
+			})
 		}
 	}
 
@@ -508,6 +502,24 @@ func FormatArtistDetails(data map[string]interface{}) map[string]interface{} {
 		"topSongs":         topSongs,
 		"topAlbums":        topAlbums,
 	}
+}
+
+// Artist pages wrap the current lists with totals. Older responses use arrays.
+func artistItems(value interface{}, key string) []interface{} {
+	if section, ok := value.(map[string]interface{}); ok {
+		value = section[key]
+	}
+	items, _ := value.([]interface{})
+	return items
+}
+
+func firstString(data map[string]interface{}, keys ...string) string {
+	for _, key := range keys {
+		if value := GetString(data, key); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // Helper function to build artist arrays

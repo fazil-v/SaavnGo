@@ -8,6 +8,7 @@ import (
 	"jioSaavnAPI/config"
 	"jioSaavnAPI/utils"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -444,49 +445,73 @@ func GetPlaylistFromTokenHandler(c *gin.Context) {
 // @Failure      500  {object}  map[string]interface{}
 // @Router       /artist/{id} [get]
 func GetArtistHandler(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"error":   "Missing artist ID",
-		})
-		return
+	getArtist(c, c.Param("id"))
+}
+
+// GetArtistFromTokenHandler resolves the token in a public JioSaavn artist link.
+// @Summary Get artist details from a link token
+// @Tags Artists
+// @Param token path string true "Artist link token"
+// @Success 200 {object} map[string]interface{}
+// @Failure 404 {object} map[string]interface{}
+// @Failure 502 {object} map[string]interface{}
+// @Router /artists/{token} [get]
+func GetArtistFromTokenHandler(c *gin.Context) {
+	raw := fetchArtistPage(c, url.Values{
+		"__call": {"webapi.get"}, "type": {"artist"}, "token": {c.Param("token")},
+		"api_version": {"4"}, "ctx": {"web6dot0"},
+	})
+	if raw != nil {
+		// Token lookup resolves the ID. Use the canonical details call for its catalog.
+		getArtist(c, utils.GetString(raw, "artistId"))
 	}
+}
 
-	url := fmt.Sprintf("%s?__call=artist.getArtistPageDetails&_format=json&cc=in&_marker=0&artistId=%s", cfg.JioSaavnBaseURL, id)
+func getArtist(c *gin.Context, id string) {
+	raw := fetchArtistPage(c, url.Values{
+		"__call": {"artist.getArtistPageDetails"}, "artistId": {id},
+	})
+	if raw != nil {
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": utils.FormatArtistDetails(raw)})
+	}
+}
 
-	resp, err := http.Get(url)
+func fetchArtistPage(c *gin.Context, params url.Values) map[string]interface{} {
+	params.Set("_format", "json")
+	params.Set("_marker", "0")
+	params.Set("cc", "in")
+
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, cfg.JioSaavnBaseURL+"?"+params.Encode(), nil)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success": false,
-			"error":   "Failed to fetch artist",
-		})
-		return
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Invalid artist API URL"})
+		return nil
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "error": "Failed to fetch artist"})
+		return nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Artist not found"})
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "error": "Failed to fetch artist"})
+		return nil
+	}
 
 	var raw map[string]interface{}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success": false,
-			"error":   "Failed to parse response",
-		})
-		return
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "error": "Failed to parse artist response"})
+		return nil
+	}
+	if utils.GetString(raw, "artistId") == "" || utils.GetString(raw, "name") == "" {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Artist not found"})
+		return nil
 	}
 
-	// Check if artist data exists
-	if len(raw) == 0 {
-		c.JSON(http.StatusNotFound, gin.H{
-			"success": false,
-			"error":   "Artist not found",
-		})
-		return
-	}
-
-	// Format the artist details
-	formatted := utils.FormatArtistDetails(raw)
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": formatted})
+	return raw
 }
 
 // GetLyricsHandler retrieves lyrics for a song
